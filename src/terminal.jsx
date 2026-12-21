@@ -9,7 +9,7 @@
 //   editor     — the modal NanoEditor replaces the entire terminal until the
 //                user saves and/or exits
 
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { makeFS, cloneFS, parentOf } from './filesystem.jsx';
 import { parseLine } from './parser.jsx';
 import { completeInput } from './autocomplete.jsx';
@@ -85,6 +85,8 @@ function Terminal({ theme, promptLabel, tweaks }) {
   const liveRef = useRef(null);
   const bootRanRef = useRef(false);
   const animCountRef = useRef(0);
+  const savedScrollRef = useRef(null);
+  const restoreScrollRef = useRef(false);
   const [focused, setFocused] = useState(() => document.hasFocus());
 
   // Track window focus for cursor blink
@@ -128,6 +130,27 @@ function Terminal({ theme, promptLabel, tweaks }) {
     if (scrollRef.current)
       scrollRef.current.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
   }, [lines]);
+
+  // Remember the viewport before a full-screen mode (top / nano) takes over so
+  // it can be put back on exit. `atBottom` keeps the prompt in view on return.
+  const saveScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) { savedScrollRef.current = null; return; }
+    savedScrollRef.current = {
+      top: el.scrollTop,
+      atBottom: el.scrollHeight - el.scrollTop - el.clientHeight < 4,
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!restoreScrollRef.current || liveFrame || editor) return;
+    restoreScrollRef.current = false;
+    const el = scrollRef.current;
+    const saved = savedScrollRef.current;
+    savedScrollRef.current = null;
+    if (!el || !saved) return;
+    el.scrollTo({ top: saved.atBottom ? el.scrollHeight : saved.top, behavior: 'instant' });
+  }, [liveFrame, editor]);
 
   // Focus input on click anywhere in terminal
   const focusInput = () => inputRef.current?.focus();
@@ -182,27 +205,31 @@ function Terminal({ theme, promptLabel, tweaks }) {
   // until the user presses q / Esc / Ctrl+C.
   const stopLive = useCallback(() => {
     if (liveRef.current && liveRef.current.id) clearInterval(liveRef.current.id);
+    if (liveRef.current) restoreScrollRef.current = true;
     liveRef.current = null;
     setLiveFrame(null);
   }, []);
 
   const startLive = useCallback((config) => {
+    saveScroll();
     setLiveFrame(config.render());
     const intervalMs = config.intervalMs || 1500;
     const id = setInterval(() => {
       setLiveFrame(config.render());
     }, intervalMs);
     liveRef.current = { id, config };
-  }, []);
+  }, [saveScroll]);
 
   // Cleanup live-mode interval on unmount
   useEffect(() => () => stopLive(), [stopLive]);
 
   // --- Editor mode (nano / edit) ---
   const startEditor = useCallback((config) => {
+    saveScroll();
     setEditor(config);
-  }, []);
+  }, [saveScroll]);
   const stopEditor = useCallback(() => {
+    restoreScrollRef.current = true;
     setEditor(null);
     // Refocus the terminal input after the editor unmounts.
     setTimeout(() => inputRef.current && inputRef.current.focus(), 0);
